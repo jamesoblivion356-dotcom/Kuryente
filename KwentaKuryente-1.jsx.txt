@@ -1,0 +1,875 @@
+import { useState, useEffect, useCallback } from "react";
+
+// ============================================================
+// CONSTANTS
+// ============================================================
+const MERALCO_RATE = 11.50;
+const DEFAULT_BUDGET = 4000;
+
+const CATEGORY_ICONS = {
+  Kitchen: "🍳",
+  Bedroom: "🛏️",
+  "Living Room": "📺",
+  Bathroom: "🚿",
+  Office: "💻",
+  Other: "🔌",
+};
+
+const PRESETS = [
+  { name: "Refrigerator", category: "Kitchen", wattage: 300, defaultHours: 24 },
+  { name: "Desk Fan", category: "Bedroom", wattage: 60, defaultHours: 12 },
+  { name: "Non-Inverter Aircon", category: "Bedroom", wattage: 1000, defaultHours: 6 },
+  { name: "LED TV", category: "Living Room", wattage: 100, defaultHours: 4 },
+  { name: "Smartphone Charger", category: "Bedroom", wattage: 15, defaultHours: 3 },
+  { name: "Electric Fan (Stand)", category: "Living Room", wattage: 70, defaultHours: 8 },
+  { name: "Washing Machine", category: "Other", wattage: 500, defaultHours: 1 },
+  { name: "Electric Iron", category: "Other", wattage: 1200, defaultHours: 0.5 },
+  { name: "Fluorescent Lamp", category: "Living Room", wattage: 40, defaultHours: 6 },
+  { name: "LED Bulb", category: "Bedroom", wattage: 9, defaultHours: 6 },
+  { name: "Rice Cooker", category: "Kitchen", wattage: 700, defaultHours: 1 },
+  { name: "Microwave Oven", category: "Kitchen", wattage: 1000, defaultHours: 0.5 },
+];
+
+const CATEGORIES = ["Living Room", "Bedroom", "Kitchen", "Bathroom", "Office", "Other"];
+
+// ============================================================
+// COMPUTE ENGINE
+// ============================================================
+function calcDailyKwh(wattage, hours) {
+  return (wattage * hours) / 1000;
+}
+function calcMonthlyCost(dailyKwh) {
+  return dailyKwh * 30 * MERALCO_RATE;
+}
+function formatPeso(amount) {
+  return "₱" + amount.toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+function getTodayStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function formatDisplayDate(str) {
+  const d = new Date(str + "T00:00:00");
+  return d.toLocaleDateString("en-PH", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
+}
+
+// ============================================================
+// LOCAL STORAGE PERSISTENCE (replaces SQLite for web preview)
+// ============================================================
+function loadState() {
+  try {
+    const appliances = JSON.parse(localStorage.getItem("kk_appliances") || "null");
+    const logs = JSON.parse(localStorage.getItem("kk_logs") || "{}");
+    const budget = parseFloat(localStorage.getItem("kk_budget") || DEFAULT_BUDGET);
+    if (appliances) return { appliances, logs, budget };
+  } catch {}
+  // First run — seed with presets
+  const seeded = PRESETS.map((p, i) => ({ ...p, id: i + 1 }));
+  return { appliances: seeded, logs: {}, budget: DEFAULT_BUDGET };
+}
+function saveAppliances(appliances) {
+  localStorage.setItem("kk_appliances", JSON.stringify(appliances));
+}
+function saveLogs(logs) {
+  localStorage.setItem("kk_logs", JSON.stringify(logs));
+}
+function saveBudget(b) {
+  localStorage.setItem("kk_budget", String(b));
+}
+
+// ============================================================
+// STYLES (design tokens: deep navy + electric gold)
+// ============================================================
+const C = {
+  navyDark: "#0D1B2A",
+  navyMedium: "#1B2E42",
+  navyLight: "#243B55",
+  gold: "#FFBE00",
+  goldLight: "#FFD95A",
+  green: "#2ECC71",
+  red: "#E74C3C",
+  textPrimary: "#F0F4F8",
+  textSecondary: "#ADB5BD",
+  border: "#2C3E50",
+};
+
+const styles = {
+  app: {
+    backgroundColor: C.navyDark,
+    minHeight: "100vh",
+    fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
+    color: C.textPrimary,
+    maxWidth: 480,
+    margin: "0 auto",
+    position: "relative",
+    paddingBottom: 80,
+  },
+  appBar: {
+    backgroundColor: C.navyDark,
+    borderBottom: `1px solid ${C.border}`,
+    padding: "14px 16px 10px",
+    position: "sticky",
+    top: 0,
+    zIndex: 100,
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  appBarTitle: { fontSize: 20, fontWeight: 800, color: C.textPrimary, margin: 0 },
+  iconBtn: {
+    background: "none",
+    border: "none",
+    color: C.gold,
+    fontSize: 22,
+    cursor: "pointer",
+    padding: "4px 8px",
+    borderRadius: 8,
+  },
+  bottomNav: {
+    position: "fixed",
+    bottom: 0,
+    left: "50%",
+    transform: "translateX(-50%)",
+    width: "100%",
+    maxWidth: 480,
+    backgroundColor: C.navyMedium,
+    borderTop: `1px solid ${C.border}`,
+    display: "flex",
+    zIndex: 200,
+  },
+  navItem: (active) => ({
+    flex: 1,
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    padding: "10px 0 8px",
+    background: "none",
+    border: "none",
+    cursor: "pointer",
+    color: active ? C.gold : C.textSecondary,
+    fontSize: 10,
+    fontWeight: active ? 700 : 400,
+    gap: 3,
+    transition: "color 0.15s",
+  }),
+  navIcon: { fontSize: 20 },
+  card: {
+    backgroundColor: C.navyMedium,
+    borderRadius: 16,
+    padding: 20,
+    margin: "0 16px",
+  },
+  label: {
+    fontSize: 11,
+    fontWeight: 600,
+    letterSpacing: "0.05em",
+    color: C.textSecondary,
+    textTransform: "uppercase",
+  },
+  pesoDisplay: (over) => ({
+    fontSize: 40,
+    fontWeight: 800,
+    color: over ? C.red : C.gold,
+    lineHeight: 1.1,
+    letterSpacing: -1,
+  }),
+  statRow: {
+    display: "flex",
+    gap: 10,
+    marginTop: 16,
+  },
+  statChip: {
+    flex: 1,
+    backgroundColor: C.navyDark,
+    borderRadius: 8,
+    padding: "8px 10px",
+    display: "flex",
+    alignItems: "center",
+    gap: 6,
+  },
+  statChipText: { display: "flex", flexDirection: "column" },
+  alertBanner: {
+    backgroundColor: "rgba(231,76,60,0.12)",
+    border: `1px solid rgba(231,76,60,0.4)`,
+    borderRadius: 12,
+    padding: "12px 14px",
+    margin: "0 16px 12px",
+    display: "flex",
+    gap: 10,
+    alignItems: "flex-start",
+  },
+  sectionHeader: {
+    padding: "0 16px",
+    marginBottom: 6,
+  },
+  tileCard: {
+    backgroundColor: C.navyMedium,
+    borderRadius: 12,
+    padding: "12px 16px",
+    margin: "0 16px 8px",
+    display: "flex",
+    alignItems: "center",
+    gap: 12,
+  },
+  fab: {
+    position: "fixed",
+    bottom: 90,
+    right: "calc(50% - 228px)",
+    backgroundColor: C.gold,
+    color: C.navyDark,
+    border: "none",
+    borderRadius: 50,
+    width: 56,
+    height: 56,
+    fontSize: 28,
+    cursor: "pointer",
+    boxShadow: "0 4px 16px rgba(255,190,0,0.35)",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    zIndex: 150,
+  },
+  input: {
+    width: "100%",
+    backgroundColor: C.navyDark,
+    border: `1px solid ${C.border}`,
+    borderRadius: 10,
+    padding: "11px 12px",
+    color: C.textPrimary,
+    fontSize: 15,
+    outline: "none",
+    boxSizing: "border-box",
+  },
+  select: {
+    width: "100%",
+    backgroundColor: C.navyDark,
+    border: `1px solid ${C.border}`,
+    borderRadius: 10,
+    padding: "11px 12px",
+    color: C.textPrimary,
+    fontSize: 15,
+    outline: "none",
+    boxSizing: "border-box",
+  },
+  modal: {
+    position: "fixed",
+    inset: 0,
+    zIndex: 500,
+    display: "flex",
+    alignItems: "flex-end",
+    justifyContent: "center",
+  },
+  modalOverlay: {
+    position: "absolute",
+    inset: 0,
+    backgroundColor: "rgba(0,0,0,0.6)",
+  },
+  modalSheet: {
+    position: "relative",
+    backgroundColor: C.navyMedium,
+    borderRadius: "20px 20px 0 0",
+    width: "100%",
+    maxWidth: 480,
+    padding: 20,
+    maxHeight: "90vh",
+    overflowY: "auto",
+    zIndex: 1,
+  },
+  handle: {
+    width: 40,
+    height: 4,
+    backgroundColor: C.border,
+    borderRadius: 2,
+    margin: "0 auto 16px",
+  },
+  btn: {
+    backgroundColor: C.gold,
+    color: C.navyDark,
+    border: "none",
+    borderRadius: 10,
+    padding: "13px 20px",
+    fontSize: 15,
+    fontWeight: 700,
+    cursor: "pointer",
+    width: "100%",
+  },
+  btnDanger: {
+    backgroundColor: C.red,
+    color: "#fff",
+    border: "none",
+    borderRadius: 10,
+    padding: "10px 16px",
+    fontSize: 14,
+    fontWeight: 600,
+    cursor: "pointer",
+  },
+  btnGhost: {
+    backgroundColor: "transparent",
+    color: C.textSecondary,
+    border: `1px solid ${C.border}`,
+    borderRadius: 10,
+    padding: "10px 16px",
+    fontSize: 14,
+    cursor: "pointer",
+  },
+  chip: {
+    backgroundColor: C.gold,
+    color: C.navyDark,
+    border: "none",
+    borderRadius: 50,
+    padding: "6px 14px",
+    fontSize: 12,
+    fontWeight: 700,
+    cursor: "pointer",
+    whiteSpace: "nowrap",
+  },
+  sliderTrack: {
+    width: "100%",
+    accentColor: C.gold,
+    cursor: "pointer",
+  },
+  logTile: {
+    backgroundColor: C.navyMedium,
+    borderRadius: 12,
+    padding: "14px 16px",
+    margin: "0 16px 10px",
+  },
+  footer: {
+    position: "fixed",
+    bottom: 58,
+    left: "50%",
+    transform: "translateX(-50%)",
+    width: "100%",
+    maxWidth: 480,
+    backgroundColor: C.navyLight,
+    borderTop: `1px solid ${C.border}`,
+    padding: "10px 16px",
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "center",
+    zIndex: 100,
+    boxSizing: "border-box",
+  },
+  toast: {
+    position: "fixed",
+    top: 70,
+    left: "50%",
+    transform: "translateX(-50%)",
+    backgroundColor: C.navyLight,
+    border: `1px solid ${C.gold}`,
+    color: C.textPrimary,
+    padding: "10px 20px",
+    borderRadius: 10,
+    fontSize: 13,
+    fontWeight: 600,
+    zIndex: 1000,
+    whiteSpace: "nowrap",
+    boxShadow: "0 4px 20px rgba(0,0,0,0.4)",
+  },
+};
+
+// ============================================================
+// TOAST
+// ============================================================
+function Toast({ message }) {
+  if (!message) return null;
+  return <div style={styles.toast}>✓ {message}</div>;
+}
+
+// ============================================================
+// DASHBOARD SCREEN
+// ============================================================
+function DashboardScreen({ appliances, logs, budget, onSetBudget }) {
+  const today = getTodayStr();
+  const todayLogs = logs[today] || {};
+
+  const summaries = appliances.map((a) => {
+    const hours = todayLogs[a.id] !== undefined ? todayLogs[a.id] : a.defaultHours;
+    const dailyKwh = calcDailyKwh(a.wattage, hours);
+    const monthlyCost = calcMonthlyCost(dailyKwh);
+    return { appliance: a, hours, dailyKwh, monthlyCost };
+  }).sort((a, b) => b.monthlyCost - a.monthlyCost);
+
+  const totalMonthly = summaries.reduce((s, x) => s + x.monthlyCost, 0);
+  const totalKwh = summaries.reduce((s, x) => s + x.dailyKwh * 30, 0);
+  const isOver = totalMonthly > budget;
+
+  const [showBudgetEdit, setShowBudgetEdit] = useState(false);
+  const [budgetInput, setBudgetInput] = useState(String(budget));
+
+  function saveBudgetEdit() {
+    const v = parseFloat(budgetInput);
+    if (!isNaN(v) && v > 0) { onSetBudget(v); }
+    setShowBudgetEdit(false);
+  }
+
+  return (
+    <div>
+      {/* App Bar */}
+      <div style={styles.appBar}>
+        <h1 style={styles.appBarTitle}>KwentaKuryente ⚡</h1>
+        <button style={styles.iconBtn} onClick={() => setShowBudgetEdit(true)} title="Set budget">⚙️</button>
+      </div>
+
+      <div style={{ paddingTop: 16, paddingBottom: 100 }}>
+        {/* Budget Alert */}
+        {isOver && (
+          <div style={styles.alertBanner}>
+            <span style={{ fontSize: 22 }}>⚠️</span>
+            <div>
+              <div style={{ color: C.red, fontWeight: 700, fontSize: 14 }}>Budget Alert!</div>
+              <div style={{ fontSize: 12, color: C.textPrimary, marginTop: 2, lineHeight: 1.5 }}>
+                Your bill is {formatPeso(totalMonthly - budget)} over your {formatPeso(budget)} target. Consider reducing aircon or high-wattage appliance usage.
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Summary Card */}
+        <div style={{ ...styles.card, border: `1.5px solid ${isOver ? "rgba(231,76,60,0.5)" : "rgba(255,190,0,0.25)"}` }}>
+          <div style={styles.label}>EST. MONTHLY BILL</div>
+          <div style={{ marginTop: 4 }}>
+            <span style={styles.pesoDisplay(isOver)}>{formatPeso(totalMonthly)}</span>
+          </div>
+          <div style={{ borderTop: `1px solid ${C.border}`, margin: "16px 0" }} />
+          <div style={styles.statRow}>
+            <div style={styles.statChip}>
+              <span style={{ fontSize: 18 }}>⚡</span>
+              <div style={styles.statChipText}>
+                <span style={{ fontSize: 10, color: C.textSecondary, fontWeight: 600 }}>TOTAL KWH</span>
+                <span style={{ fontSize: 13, fontWeight: 700 }}>{totalKwh.toFixed(2)} kWh</span>
+              </div>
+            </div>
+            <div style={styles.statChip}>
+              <span style={{ fontSize: 18 }}>{isOver ? "📈" : "✅"}</span>
+              <div style={styles.statChipText}>
+                <span style={{ fontSize: 10, color: C.textSecondary, fontWeight: 600 }}>BUDGET</span>
+                <span style={{ fontSize: 13, fontWeight: 700, color: isOver ? C.red : C.green }}>{formatPeso(budget)}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {appliances.length === 0 && (
+          <div style={{ textAlign: "center", padding: "48px 32px", color: C.textSecondary }}>
+            <div style={{ fontSize: 48 }}>🔌</div>
+            <div style={{ fontSize: 16, fontWeight: 700, color: C.textPrimary, marginTop: 12 }}>No appliances yet</div>
+            <div style={{ fontSize: 13, marginTop: 6 }}>Go to the Appliances tab to add your household appliances.</div>
+          </div>
+        )}
+
+        {appliances.length > 0 && (
+          <>
+            <div style={{ ...styles.sectionHeader, marginTop: 24 }}>
+              <span style={styles.label}>COST BREAKDOWN</span>
+            </div>
+            {summaries.map(({ appliance, hours, dailyKwh, monthlyCost }) => (
+              <div key={appliance.id} style={styles.tileCard}>
+                <div style={{
+                  width: 42, height: 42, borderRadius: 8, flexShrink: 0,
+                  backgroundColor: "rgba(255,190,0,0.12)",
+                  display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20
+                }}>
+                  {CATEGORY_ICONS[appliance.category] || "🔌"}
+                </div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontWeight: 600, fontSize: 14, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{appliance.name}</div>
+                  <div style={{ fontSize: 11, color: C.textSecondary, marginTop: 2 }}>
+                    {appliance.wattage}W · {hours.toFixed(1)}h/day · {dailyKwh.toFixed(2)} kWh/day
+                  </div>
+                </div>
+                <div style={{ textAlign: "right", flexShrink: 0 }}>
+                  <div style={{ color: C.gold, fontWeight: 700, fontSize: 14 }}>{formatPeso(monthlyCost)}</div>
+                  <div style={{ fontSize: 10, color: C.textSecondary }}>/ month</div>
+                </div>
+              </div>
+            ))}
+          </>
+        )}
+
+        <div style={{ margin: "16px 16px 0", fontSize: 11, color: C.textSecondary, lineHeight: 1.6 }}>
+          * Estimates based on ₱11.50/kWh avg rate. Actual Meralco bill includes taxes, subsidies, and other charges.
+        </div>
+      </div>
+
+      {/* Budget Edit Modal */}
+      {showBudgetEdit && (
+        <div style={styles.modal}>
+          <div style={styles.modalOverlay} onClick={() => setShowBudgetEdit(false)} />
+          <div style={styles.modalSheet}>
+            <div style={styles.handle} />
+            <h2 style={{ margin: "0 0 6px", fontSize: 18, fontWeight: 700 }}>Set Monthly Budget</h2>
+            <p style={{ margin: "0 0 16px", fontSize: 13, color: C.textSecondary }}>Set your target monthly electric bill</p>
+            <div style={{ position: "relative" }}>
+              <span style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)", color: C.gold, fontWeight: 700 }}>₱</span>
+              <input style={{ ...styles.input, paddingLeft: 28 }} type="number" value={budgetInput}
+                onChange={e => setBudgetInput(e.target.value)} placeholder="4000" />
+            </div>
+            <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
+              <button style={styles.btnGhost} onClick={() => setShowBudgetEdit(false)}>Cancel</button>
+              <button style={{ ...styles.btn, flex: 1 }} onClick={saveBudgetEdit}>Save Budget</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ============================================================
+// APPLIANCE SCREEN
+// ============================================================
+function ApplianceScreen({ appliances, onAdd, onUpdate, onDelete }) {
+  const [showForm, setShowForm] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+
+  function openAdd() { setEditing(null); setShowForm(true); }
+  function openEdit(a) { setEditing(a); setShowForm(true); }
+  function closeForm() { setShowForm(false); setEditing(null); }
+
+  function handleSave(data) {
+    if (editing) { onUpdate({ ...editing, ...data }); }
+    else { onAdd(data); }
+    closeForm();
+  }
+
+  function confirmDelete() {
+    if (deleteTarget) { onDelete(deleteTarget.id); setDeleteTarget(null); }
+  }
+
+  return (
+    <div>
+      <div style={styles.appBar}>
+        <h1 style={styles.appBarTitle}>My Appliances</h1>
+        <span style={{ fontSize: 12, color: C.textSecondary, backgroundColor: C.navyMedium, padding: "4px 10px", borderRadius: 6 }}>
+          {appliances.length} items
+        </span>
+      </div>
+
+      <div style={{ paddingTop: 16, paddingBottom: 120 }}>
+        {appliances.length === 0 ? (
+          <div style={{ textAlign: "center", padding: "48px 32px", color: C.textSecondary }}>
+            <div style={{ fontSize: 48 }}>🔌</div>
+            <div style={{ fontSize: 16, fontWeight: 700, color: C.textPrimary, marginTop: 12 }}>No appliances added</div>
+            <div style={{ fontSize: 13, marginTop: 6 }}>Tap the + button to add your first household appliance.</div>
+          </div>
+        ) : (
+          appliances.map((a) => (
+            <div key={a.id} style={styles.tileCard}>
+              <div style={{
+                width: 42, height: 42, borderRadius: 8, flexShrink: 0,
+                backgroundColor: "rgba(255,190,0,0.12)",
+                display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20
+              }}>
+                {CATEGORY_ICONS[a.category] || "🔌"}
+              </div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontWeight: 600, fontSize: 14 }}>{a.name}</div>
+                <div style={{ fontSize: 11, color: C.textSecondary, marginTop: 2 }}>
+                  {a.category} · {a.wattage}W · {a.defaultHours}h/day default
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: 4 }}>
+                <button style={{ ...styles.iconBtn, fontSize: 17, color: C.textSecondary }} onClick={() => openEdit(a)}>✏️</button>
+                <button style={{ ...styles.iconBtn, fontSize: 17, color: C.red }} onClick={() => setDeleteTarget(a)}>🗑️</button>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+
+      {/* FAB */}
+      <button style={styles.fab} onClick={openAdd}>＋</button>
+
+      {/* Add/Edit Form */}
+      {showForm && (
+        <ApplianceFormModal editing={editing} onSave={handleSave} onClose={closeForm} />
+      )}
+
+      {/* Delete Confirm */}
+      {deleteTarget && (
+        <div style={styles.modal}>
+          <div style={styles.modalOverlay} onClick={() => setDeleteTarget(null)} />
+          <div style={styles.modalSheet}>
+            <div style={styles.handle} />
+            <h2 style={{ margin: "0 0 8px", fontSize: 18, fontWeight: 700 }}>Delete Appliance?</h2>
+            <p style={{ margin: "0 0 20px", fontSize: 13, color: C.textSecondary }}>
+              Delete "{deleteTarget.name}"? This will also remove all its usage logs.
+            </p>
+            <div style={{ display: "flex", gap: 10 }}>
+              <button style={styles.btnGhost} onClick={() => setDeleteTarget(null)}>Cancel</button>
+              <button style={{ ...styles.btnDanger, flex: 1, borderRadius: 10, padding: "13px 20px", fontSize: 15 }} onClick={confirmDelete}>Delete</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ApplianceFormModal({ editing, onSave, onClose }) {
+  const [name, setName] = useState(editing?.name || "");
+  const [category, setCategory] = useState(editing?.category || "Living Room");
+  const [wattage, setWattage] = useState(editing ? String(editing.wattage) : "");
+  const [hours, setHours] = useState(editing ? String(editing.defaultHours) : "");
+  const [errors, setErrors] = useState({});
+
+  function applyPreset(p) {
+    setName(p.name); setCategory(p.category);
+    setWattage(String(p.wattage)); setHours(String(p.defaultHours));
+    setErrors({});
+  }
+
+  function validate() {
+    const e = {};
+    if (!name.trim()) e.name = "Required";
+    const w = parseInt(wattage);
+    if (!wattage || isNaN(w) || w <= 0) e.wattage = "Enter a valid wattage";
+    const h = parseFloat(hours);
+    if (!hours || isNaN(h) || h < 0 || h > 24) e.hours = "Must be 0–24";
+    return e;
+  }
+
+  function handleSave() {
+    const e = validate();
+    if (Object.keys(e).length > 0) { setErrors(e); return; }
+    onSave({ name: name.trim(), category, wattage: parseInt(wattage), defaultHours: parseFloat(hours) });
+  }
+
+  return (
+    <div style={styles.modal}>
+      <div style={styles.modalOverlay} onClick={onClose} />
+      <div style={styles.modalSheet}>
+        <div style={styles.handle} />
+        <h2 style={{ margin: "0 0 16px", fontSize: 18, fontWeight: 700 }}>{editing ? "Edit Appliance" : "Add Appliance"}</h2>
+
+        {/* Presets (add mode only) */}
+        {!editing && (
+          <div style={{ marginBottom: 16 }}>
+            <div style={{ ...styles.label, marginBottom: 8 }}>Quick Presets</div>
+            <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 4 }}>
+              {PRESETS.map((p) => (
+                <button key={p.name} style={styles.chip} onClick={() => applyPreset(p)}>{p.name}</button>
+              ))}
+            </div>
+            <div style={{ borderTop: `1px solid ${C.border}`, margin: "16px 0 0" }} />
+          </div>
+        )}
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div>
+            <div style={{ ...styles.label, marginBottom: 6 }}>Appliance Name</div>
+            <input style={{ ...styles.input, borderColor: errors.name ? C.red : C.border }}
+              placeholder="e.g., Refrigerator" value={name} onChange={e => setName(e.target.value)} />
+            {errors.name && <div style={{ color: C.red, fontSize: 11, marginTop: 3 }}>{errors.name}</div>}
+          </div>
+          <div>
+            <div style={{ ...styles.label, marginBottom: 6 }}>Room / Category</div>
+            <select style={styles.select} value={category} onChange={e => setCategory(e.target.value)}>
+              {CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+            </select>
+          </div>
+          <div style={{ display: "flex", gap: 10 }}>
+            <div style={{ flex: 1 }}>
+              <div style={{ ...styles.label, marginBottom: 6 }}>Wattage (W)</div>
+              <input style={{ ...styles.input, borderColor: errors.wattage ? C.red : C.border }}
+                type="number" placeholder="e.g., 300" value={wattage} onChange={e => setWattage(e.target.value)} />
+              {errors.wattage && <div style={{ color: C.red, fontSize: 11, marginTop: 3 }}>{errors.wattage}</div>}
+            </div>
+            <div style={{ flex: 1 }}>
+              <div style={{ ...styles.label, marginBottom: 6 }}>Daily Hours</div>
+              <input style={{ ...styles.input, borderColor: errors.hours ? C.red : C.border }}
+                type="number" step="0.5" placeholder="e.g., 4" value={hours} onChange={e => setHours(e.target.value)} />
+              {errors.hours && <div style={{ color: C.red, fontSize: 11, marginTop: 3 }}>{errors.hours}</div>}
+            </div>
+          </div>
+        </div>
+
+        <div style={{ display: "flex", gap: 10, marginTop: 20 }}>
+          <button style={styles.btnGhost} onClick={onClose}>Cancel</button>
+          <button style={{ ...styles.btn, flex: 1 }} onClick={handleSave}>
+            {editing ? "Save Changes" : "Add Appliance"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================
+// DAILY LOG SCREEN
+// ============================================================
+function DailyLogScreen({ appliances, logs, onUpdateLog }) {
+  const today = getTodayStr();
+  const todayLogs = logs[today] || {};
+
+  function getHours(a) {
+    return todayLogs[a.id] !== undefined ? todayLogs[a.id] : a.defaultHours;
+  }
+
+  const totalKwh = appliances.reduce((s, a) => s + calcDailyKwh(a.wattage, getHours(a)), 0);
+  const todayCost = totalKwh * MERALCO_RATE;
+
+  return (
+    <div>
+      <div style={styles.appBar}>
+        <div>
+          <h1 style={{ ...styles.appBarTitle, marginBottom: 2 }}>Today's Usage</h1>
+          <div style={{ fontSize: 12, color: C.textSecondary }}>{formatDisplayDate(today)}</div>
+        </div>
+      </div>
+
+      <div style={{ paddingTop: 16, paddingBottom: 130 }}>
+        {appliances.length === 0 ? (
+          <div style={{ textAlign: "center", padding: "48px 32px", color: C.textSecondary }}>
+            <div style={{ fontSize: 48 }}>📋</div>
+            <div style={{ fontSize: 16, fontWeight: 700, color: C.textPrimary, marginTop: 12 }}>Nothing to log yet</div>
+            <div style={{ fontSize: 13, marginTop: 6 }}>Add appliances in the Appliances tab first.</div>
+          </div>
+        ) : (
+          appliances.map((a) => (
+            <LogTile key={a.id} appliance={a} hours={getHours(a)}
+              onChange={(h) => onUpdateLog(a.id, h)} />
+          ))
+        )}
+      </div>
+
+      {/* Today summary footer */}
+      {appliances.length > 0 && (
+        <div style={styles.footer}>
+          <div>
+            <div style={styles.label}>Today's Total</div>
+            <div style={{ fontSize: 17, fontWeight: 700 }}>{totalKwh.toFixed(2)} kWh</div>
+          </div>
+          <div style={{ textAlign: "right" }}>
+            <div style={styles.label}>Daily Cost Est.</div>
+            <div style={{ fontSize: 17, fontWeight: 700, color: C.gold }}>{formatPeso(todayCost)}</div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function LogTile({ appliance, hours, onChange }) {
+  const dailyKwh = calcDailyKwh(appliance.wattage, hours);
+  const dailyCost = dailyKwh * MERALCO_RATE;
+
+  return (
+    <div style={styles.logTile}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+        <div>
+          <div style={{ fontWeight: 600, fontSize: 15 }}>{appliance.name}</div>
+          <div style={{ fontSize: 11, color: C.textSecondary, marginTop: 2 }}>{appliance.wattage}W · {appliance.category}</div>
+        </div>
+        <div style={{ textAlign: "right" }}>
+          <div style={{ color: C.gold, fontWeight: 700, fontSize: 14 }}>{formatPeso(dailyCost)}</div>
+          <div style={{ fontSize: 10, color: C.textSecondary }}>today</div>
+        </div>
+      </div>
+
+      <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 10 }}>
+        <span style={{ fontSize: 14 }}>⚡</span>
+        <input
+          type="range" min={0} max={24} step={0.5}
+          value={hours}
+          onChange={e => onChange(parseFloat(e.target.value))}
+          style={{ flex: 1, accentColor: C.gold, cursor: "pointer" }}
+        />
+        <div style={{
+          minWidth: 50, textAlign: "center",
+          backgroundColor: C.navyDark, border: `1px solid ${C.border}`,
+          borderRadius: 8, padding: "4px 6px",
+          fontSize: 13, fontWeight: 600
+        }}>
+          {hours.toFixed(1)}h
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================
+// ROOT APP
+// ============================================================
+export default function App() {
+  const [tab, setTab] = useState(0);
+  const [state, setState] = useState(() => loadState());
+  const [toast, setToast] = useState("");
+
+  const { appliances, logs, budget } = state;
+
+  function showToast(msg) {
+    setToast(msg);
+    setTimeout(() => setToast(""), 2000);
+  }
+
+  function setAppliances(next) {
+    setState(s => { saveAppliances(next); return { ...s, appliances: next }; });
+  }
+  function setLogs(next) {
+    setState(s => { saveLogs(next); return { ...s, logs: next }; });
+  }
+  function setBudget(b) {
+    setState(s => { saveBudget(b); return { ...s, budget: b }; });
+  }
+
+  function handleAdd(data) {
+    const nextId = appliances.length > 0 ? Math.max(...appliances.map(a => a.id)) + 1 : 1;
+    setAppliances([...appliances, { ...data, id: nextId }]);
+    showToast(`${data.name} added`);
+  }
+
+  function handleUpdate(updated) {
+    setAppliances(appliances.map(a => a.id === updated.id ? updated : a));
+    showToast("Appliance updated");
+  }
+
+  function handleDelete(id) {
+    setAppliances(appliances.filter(a => a.id !== id));
+    // Also clear logs for this appliance
+    const newLogs = {};
+    for (const [date, dayLogs] of Object.entries(logs)) {
+      const filtered = { ...dayLogs };
+      delete filtered[id];
+      newLogs[date] = filtered;
+    }
+    setLogs(newLogs);
+    showToast("Appliance deleted");
+  }
+
+  function handleUpdateLog(applianceId, hours) {
+    const today = getTodayStr();
+    const newLogs = {
+      ...logs,
+      [today]: { ...(logs[today] || {}), [applianceId]: hours }
+    };
+    setLogs(newLogs);
+  }
+
+  const NAV = [
+    { label: "Dashboard", icon: "📊" },
+    { label: "Appliances", icon: "🔌" },
+    { label: "Log Today", icon: "📝" },
+  ];
+
+  return (
+    <div style={styles.app}>
+      <Toast message={toast} />
+
+      {tab === 0 && <DashboardScreen appliances={appliances} logs={logs} budget={budget} onSetBudget={b => { setBudget(b); showToast("Budget saved"); }} />}
+      {tab === 1 && <ApplianceScreen appliances={appliances} onAdd={handleAdd} onUpdate={handleUpdate} onDelete={handleDelete} />}
+      {tab === 2 && <DailyLogScreen appliances={appliances} logs={logs} onUpdateLog={handleUpdateLog} />}
+
+      <nav style={styles.bottomNav}>
+        {NAV.map((n, i) => (
+          <button key={n.label} style={styles.navItem(tab === i)} onClick={() => setTab(i)}>
+            <span style={styles.navIcon}>{n.icon}</span>
+            <span>{n.label}</span>
+          </button>
+        ))}
+      </nav>
+    </div>
+  );
+}
